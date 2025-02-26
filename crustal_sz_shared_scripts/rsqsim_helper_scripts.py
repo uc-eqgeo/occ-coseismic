@@ -43,7 +43,9 @@ def get_probability_bar_chart_data(site_PPE_dictionary, exceed_type, threshold, 
     if site_list == None:
         site_list = list(site_PPE_dictionary.keys())
 
-    thresholds = [round(val, 4) for val in site_PPE_dictionary["thresholds"]]
+    thesh_min, thresh_max, thresh_step = site_PPE_dictionary[site_list[0]]["thresh_para"]
+    thresholds = np.arange(thesh_min, thresh_max + thresh_step, thresh_step)
+    thresholds = [round(val, 4) for val in thresholds]   # Rounding to try and deal with the floating point errors
     # find index in thresholds where the value matches the parameter threshold
     index = thresholds.index(round(threshold, 4))
 
@@ -51,14 +53,18 @@ def get_probability_bar_chart_data(site_PPE_dictionary, exceed_type, threshold, 
     probs_threshold = []
     disps_err_low = []
     disps_err_high = []
-    sigma_low = np.where(site_PPE_dictionary["sigma_lims"][:] == sigmas[0])[0][0]
-    sigma_high = np.where(site_PPE_dictionary["sigma_lims"][:] == sigmas[1])[0][0]
+    sigma_low = np.where(site_PPE_dictionary[site_list[0]]["sigma_lims"][:] == sigmas[0])[0][0]
+    sigma_high = np.where(site_PPE_dictionary[site_list[0]]["sigma_lims"][:] == sigmas[1])[0][0]
     for site in site_list:
         site_PPE = site_PPE_dictionary[site][f"exceedance_probs_{exceed_type}"]
-        probs_threshold.append(site_PPE[index])
-        err_low = site_PPE_dictionary[site][f"error_exceedance_{exceed_type}"][:][index, sigma_low]
-        err_high = site_PPE_dictionary[site][f"error_exceedance_{exceed_type}"][:][index, sigma_high]
+        if index < site_PPE.shape[0]:
+            site_probs = site_PPE[index]
+            err_low = site_PPE_dictionary[site][f"error_{exceed_type}"][:][index, sigma_low]
+            err_high = site_PPE_dictionary[site][f"error_{exceed_type}"][:][index, sigma_high]
+        else:
+            site_probs, err_low, err_high = 0, 0, 0
 
+        probs_threshold.append(site_probs)
         disps_err_low.append(err_low)
         disps_err_high.append(err_high)
 
@@ -70,23 +76,25 @@ def get_exceedance_bar_chart_data(site_PPE_dictionary, probability, exceed_type,
     define exceedance type. Options are "total_abs", "up", "down"
     """
 
-    thresholds = np.array([round(val, 4) for val in site_PPE_dictionary["thresholds"]])
+    thesh_min, thresh_max, thresh_step = site_PPE_dictionary[site_list[0]]["thresh_para"]
+    thresholds = np.arange(thesh_min, thresh_max + thresh_step, thresh_step)
+    thresholds = [round(val, 4) for val in thresholds]   # Rounding to try and deal with the floating point errors
 
     # displacement thresholds are negative for "down" exceedances
     if exceed_type == "down":
-        thresholds = -thresholds
+        thresholds = [-thresh for thresh in thresholds]
 
     # get disp threshold (x-value) at defined probability (y-value)
     disps = []
     disps_err_low = []
     disps_err_high = []
-    sigma_low = np.where(site_PPE_dictionary["sigma_lims"][:] == sigmas[0])[0][0]
-    sigma_high = np.where(site_PPE_dictionary["sigma_lims"][:] == sigmas[1])[0][0]
+    sigma_low = np.where(site_PPE_dictionary[site_list[0]]["sigma_lims"][:] == sigmas[0])[0][0]
+    sigma_high = np.where(site_PPE_dictionary[site_list[0]]["sigma_lims"][:] == sigmas[1])[0][0]
 
     for site in site_list:
         site_PPE = site_PPE_dictionary[site][f"exceedance_probs_{exceed_type}"]
-        err_low_PPE = site_PPE_dictionary[site][f"error_exceedance_{exceed_type}"][:, sigma_low]
-        err_high_PPE = site_PPE_dictionary[site][f"error_exceedance_{exceed_type}"][:, sigma_high]
+        err_low_PPE = site_PPE_dictionary[site][f"error_{exceed_type}"][:, sigma_low]
+        err_high_PPE = site_PPE_dictionary[site][f"error_{exceed_type}"][:, sigma_high]
 
         # get first index that is < 10% (ideally we would interpolate for exact value but don't have a function)
         exceedance_index = next((index for index, value in enumerate(site_PPE) if value <= round(probability,4)), -1)

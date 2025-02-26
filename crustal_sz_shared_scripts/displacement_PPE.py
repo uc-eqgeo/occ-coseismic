@@ -51,8 +51,9 @@ t0 = 1e4   # Burnin time in years
 tlen = 1e5  # Total length of catalogue
 thresholds = '0/3/0.05'   # Dislacement thresholds to use for exceedance probability calculations
 chunksize = 100 # Number of windows to include in each subset for error calculation (pseudo-bootstrapping)
+branch_weight = 0.1
 
-recalculate_displacements = False
+recalculate_displacements = True
 reload_displacements = True
 
 events_h5file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_events_{tlen:.0e}.h5'.replace('+','')))
@@ -139,7 +140,7 @@ if recalculate_displacements:
     cumu_disp[np.isnan(cumu_disp)] = 0
     thesh_min, thresh_max, thresh_step = [np.float64(val) for val in thresholds.split('/')]
     thresholds = np.arange(thesh_min, thresh_max + thresh_step, thresh_step)
-    sigma_lims = [0, 2.275, 15.865, 84.135, 97.725, 100]
+    sigma_lims = [0, 2.275, 15.865, 50, 84.135, 97.725, 100]
     # %%
     start = time()
     exceedance_probs_up, exceedance_probs_down, exceedance_probs_abs, err_exceedance_up, err_exceedance_down, err_exceedance_abs = profile_windows(n_sites, thresholds, n_windows, chunksize, cumu_disp, sigma_lims)
@@ -152,36 +153,56 @@ if recalculate_displacements:
 
     printProgressBar(0, n_sites, prefix=f"Writing 0/{n_sites} sites to h5file", suffix='', decimals=1, length=100, fill='█', printEnd="\r")
     with h5.File(probs_h5_file, 'w') as h5file:
-        h5file.create_dataset('thresholds', data=thresholds)
-        h5file.create_dataset('sigma_lims', data=sigma_lims)
+        h5file.create_dataset('branch_weight', data=branch_weight)
         for site_ix in range(n_sites):
-            site = f'{round(sites_lon[site_ix] / 1000)}_{round(sites_lat[site_ix] / 1000)}'
+            site = f'{round(sites_lon[site_ix])}_{round(sites_lat[site_ix])}'
             site_group = h5file.create_group(site)
+            # Find the maximum limits of the exceedance probabilities (saves space rather than saving a load of zero arrays)
+            try:
+                max_up_ix = np.where(exceedance_probs_up[site_ix, :] > 0)[0][-1] + 1
+            except IndexError:
+                max_up_ix = 0
+            try:
+                max_down_ix = np.where(exceedance_probs_down[site_ix, :] > 0)[0][-1] + 1
+            except IndexError:
+                max_down_ix = 0
+            try:
+                max_abs_ix = np.where(exceedance_probs_abs[site_ix, :] > 0)[0][-1] + 1
+            except IndexError:
+                max_abs_ix = 0
+            # max_up_ix, max_down_ix, max_abs_ix = -1, -1, -1
+            site_group.create_dataset('error_down', data=err_exceedance_down[site_ix, :max_down_ix, :])
+            site_group.create_dataset('error_total_abs', data=err_exceedance_abs[site_ix, :max_abs_ix, :])
+            site_group.create_dataset('error_up', data=err_exceedance_up[site_ix, :max_up_ix, :])
+            site_group.create_dataset('exceedance_probs_down', data=exceedance_probs_down[site_ix, :max_down_ix])
+            site_group.create_dataset('exceedance_probs_total_abs', data=exceedance_probs_abs[site_ix, :max_abs_ix])
+            site_group.create_dataset('exceedance_probs_up', data=exceedance_probs_up[site_ix, :max_up_ix])
+            site_group.create_dataset('n_samples', data=n_windows)
+            slip_scenarios = np.where(cumu_disp[site_ix, :] != 0)[0]
+            site_group.create_dataset('scenario_displacements', data=cumu_disp[site_ix, slip_scenarios])
+            site_group.create_dataset('sigma_lims', data=sigma_lims)
             site_group.create_dataset('site_coords', data=[sites_lon[site_ix], sites_lat[site_ix]])
-            site_group.create_dataset('cumu_disp', data=cumu_disp[site_ix, :])
-            site_group.create_dataset('exceedance_probs_up', data=exceedance_probs_up[site_ix, :])
-            site_group.create_dataset('exceedance_probs_down', data=exceedance_probs_down[site_ix, :])
-            site_group.create_dataset('exceedance_probs_abs', data=exceedance_probs_abs[site_ix, :])
-            site_group.create_dataset('error_exceedance_up', data=err_exceedance_up[site_ix, :, :])
-            site_group.create_dataset('error_exceedance_down', data=err_exceedance_down[site_ix, :, :])
-            site_group.create_dataset('error_exceedance_abs', data=err_exceedance_abs[site_ix, :, :])
+            site_group.create_dataset('slip_scenarios_ix', data=slip_scenarios)
+            site_group.create_dataset('standard_deviation', data=0)
+            site_group.create_dataset('thresh_para', data=[thresholds[0], thresholds[-1], np.diff(thresholds)[0]])
             printProgressBar(site_ix + 1, n_sites, prefix=f"Writing {site_ix + 1}/{n_sites} sites to h5file", suffix='', decimals=1, length=100, fill='█', printEnd="\r")
 
 
 print('Add results to x_array datasets, and save as netcdf files')
 
 # Define File Paths
-exceed_type_list = ["abs", "up", "down"]
+exceed_type_list = ["total_abs", "up", "down"]
 
 PPEh5 = h5.File(probs_h5_file, 'r')
 
 sites = [*PPEh5.keys()]
-metadata_keys = ['thresholds', 'sigma_lims']
+metadata_keys = ['branch_weight']
 for meta in metadata_keys:
     if meta in sites:
         sites.remove(meta)
 
-thresholds = PPEh5["thresholds"]
+thesh_min, thresh_max, thresh_step = PPEh5[sites[0]]["thresh_para"]
+thresholds = np.arange(thesh_min, thresh_max + thresh_step, thresh_step)
 thresholds = [round(val, 4) for val in thresholds]   # Rounding to try and deal with the floating point errors
 
 site_x = [pixel['site_coords'][:][0] for key, pixel in PPEh5.items() if key not in metadata_keys]
@@ -209,13 +230,17 @@ sigmas.sort()
 
 out_name = probs_h5_file.replace('.h5', '')
 
-do_disps = False
+do_disps = True
 if do_disps:
     print(f"\tAdding Displacement Probability DataArrays....")
 
-    if not all(np.isin(thresholds, np.round(PPEh5["thresholds"][:], 4))):
-        dropped_thresholds = thresholds[np.isin(thresholds, PPEh5["thresholds"][:], invert=True)]
-        thresholds = thresholds[np.isin(thresholds, PPEh5["thresholds"][:])]
+    thesh_min, thresh_max, thresh_step = PPEh5[sites[0]]["thresh_para"]
+    site_thresholds = np.arange(thesh_min, thresh_max + thresh_step, thresh_step)
+    site_thresholds = [round(val, 4) for val in thresholds] 
+
+    if not all(np.isin(thresholds, site_thresholds)):
+        dropped_thresholds = thresholds[np.isin(thresholds, site_thresholds, invert=True)]
+        thresholds = thresholds[np.isin(thresholds, site_thresholds)]
         if len(thresholds) == 0:
             print('No requested thresholds were in the PPE dictionary. Change requested thresholds')
             pass
@@ -228,7 +253,7 @@ if do_disps:
         probs = np.zeros([len(sites), len(thresholds)])
         printProgressBar(0, len(thresholds), prefix=f'\tProcessing 0.00 m', suffix=f'{exceed_type}', length=50)
         for ii, threshold in enumerate(thresholds):
-            probs[:, ii] = get_probability_bar_chart_data(site_PPE_dictionary=PPEh5, exceed_type=exceed_type,
+            probs[:, ii], _, _ = get_probability_bar_chart_data(site_PPE_dictionary=PPEh5, exceed_type=exceed_type,
                                                         threshold=threshold, site_list=sites, sigmas=sigmas)
             printProgressBar(ii + 1, len(thresholds), prefix=f'\tProcessing {threshold:.2f} m', suffix=f'{exceed_type}', length=50)
         for jj in range(len(sites)):
