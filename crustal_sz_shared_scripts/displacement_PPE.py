@@ -252,8 +252,8 @@ sigmas = [2.275, 97.725]
 sigmas.sort()
 
 if save2occ:
-    os.makedirs(os.path.join(occDir, 'weighted_mean_xarray'), exist_ok=True)
-    out_name = os.path.join(occDir, 'weighted_mean_xarray', run_name)
+    os.makedirs(os.path.join(occResults, 'weighted_mean_xarray'), exist_ok=True)
+    out_name = os.path.join(occResults, 'weighted_mean_xarray', run_name)
 
 else:
     out_name = probs_h5_file.replace('.h5', '')
