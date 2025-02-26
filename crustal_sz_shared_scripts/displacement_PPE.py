@@ -41,8 +41,10 @@ def profile_windows(n_sites, thresholds, n_windows, chunksize, cumu_disp, sigma_
     return exceedance_probs_up, exceedance_probs_down, exceedance_probs_abs, err_exceedance_up, err_exceedance_down, err_exceedance_abs
 
 procDir = 'C:/Users/jmc753/Work/RSQSim/Aotearoa/hikurangi_only/laura_hughes_results'
+occDir = 'C:/Users/jmc753/Work/RSQSim/occ-coseismic/results/rsqsim'
 siteCSV = '../sites/EastCoastNI_5km_grid_points.csv'
 run_name = 'hik_kerm_adjusted_creep'
+def_model = 'creep'
 grdDir = run_name + '_grds_5km'
 catalogue = run_name + '_Mw6_5-10_0.csv'
 geoTiff = True
@@ -53,11 +55,18 @@ thresholds = '0/3/0.05'   # Dislacement thresholds to use for exceedance probabi
 chunksize = 100 # Number of windows to include in each subset for error calculation (pseudo-bootstrapping)
 branch_weight = 0.1
 
+save2occ = True
+
 recalculate_displacements = True
 reload_displacements = True
 
 events_h5file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_events_{tlen:.0e}.h5'.replace('+','')))
-probs_h5_file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_PPE_{tlen:.0e}.h5'.replace('+','')))
+
+if save2occ:
+    os.makedirs(os.path.join(occDir, run_name), exist_ok=True)
+    probs_h5_file = os.path.join(occDir, run_name, f"N0_b0_C0_S0_CC_{def_model}_{run_name}_cumu_PPE.h5")
+else:
+    probs_h5_file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_PPE_{tlen:.0e}.h5'.replace('+','')))
 
 if not os.path.exists(events_h5file):
     recalculate_displacements = True
@@ -148,14 +157,16 @@ if recalculate_displacements:
 
     # %% Write outputs to hdf5 file
 
-    if os.path.exists(probs_h5_file):
-        os.remove(probs_h5_file)
+    # if os.path.exists(probs_h5_file):
+    #     os.remove(probs_h5_file)
 
     printProgressBar(0, n_sites, prefix=f"Writing 0/{n_sites} sites to h5file", suffix='', decimals=1, length=100, fill='█', printEnd="\r")
-    with h5.File(probs_h5_file, 'w') as h5file:
+    with h5.File(probs_h5_file, 'r+') as h5file:
+        del h5file['branch_weight']
         h5file.create_dataset('branch_weight', data=branch_weight)
         for site_ix in range(n_sites):
             site = f'{round(sites_lon[site_ix])}_{round(sites_lat[site_ix])}'
+            del h5file[site]
             site_group = h5file.create_group(site)
             # Find the maximum limits of the exceedance probabilities (saves space rather than saving a load of zero arrays)
             try:
@@ -170,7 +181,7 @@ if recalculate_displacements:
                 max_abs_ix = np.where(exceedance_probs_abs[site_ix, :] > 0)[0][-1] + 1
             except IndexError:
                 max_abs_ix = 0
-            # max_up_ix, max_down_ix, max_abs_ix = -1, -1, -1
+
             site_group.create_dataset('error_down', data=err_exceedance_down[site_ix, :max_down_ix, :])
             site_group.create_dataset('error_total_abs', data=err_exceedance_abs[site_ix, :max_abs_ix, :])
             site_group.create_dataset('error_up', data=err_exceedance_up[site_ix, :max_up_ix, :])
