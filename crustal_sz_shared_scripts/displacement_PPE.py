@@ -8,6 +8,7 @@ from rsqsim_helper_scripts import printProgressBar, get_probability_bar_chart_da
 from time import time
 import h5py as h5
 import xarray as xr
+import geopandas as gpd
 
 
 def profile_windows(n_sites, thresholds, n_windows, chunksize, cumu_disp, sigma_lims):
@@ -41,10 +42,11 @@ def profile_windows(n_sites, thresholds, n_windows, chunksize, cumu_disp, sigma_
     return exceedance_probs_up, exceedance_probs_down, exceedance_probs_abs, err_exceedance_up, err_exceedance_down, err_exceedance_abs
 
 procDir = 'C:/Users/jmc753/Work/RSQSim/Aotearoa/hikurangi_only/laura_hughes_results'
-occDir = 'C:/Users/jmc753/Work/RSQSim/occ-coseismic/results/rsqsim'
-siteCSV = '../sites/EastCoastNI_5km_grid_points.csv'
+occDir = os.path.relpath(os.path.join(os.path.dirname(__file__), '..'))  # Overly complicated, as sometimes the working directory varies depending how I'm running this script
+site_name = 'EastCoastNI_5km'
+siteCSV = os.path.join(occDir, 'sites', site_name + '_grid_points.csv')
 run_name = 'hik_kerm_adjusted_creep'
-def_model = 'creep'
+def_model, occ_suffix = 'creep', 'rsq_hk'
 grdDir = run_name + '_grds_5km'
 catalogue = run_name + '_Mw6_5-10_0.csv'
 geoTiff = True
@@ -60,18 +62,24 @@ save2occ = True
 recalculate_displacements = True
 reload_displacements = True
 
+sites_df = pd.read_csv(siteCSV)
+
 events_h5file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_events_{tlen:.0e}.h5'.replace('+','')))
 
 if save2occ:
-    os.makedirs(os.path.join(occDir, run_name), exist_ok=True)
-    probs_h5_file = os.path.join(occDir, run_name, f"N0_b0_C0_S0_CC_{def_model}_{run_name}_cumu_PPE.h5")
+    occResults = os.path.join(occDir, 'results', 'rsqsim', run_name)
+    os.makedirs(occResults, exist_ok=True)
+    os.makedirs(os.path.join(occDir, 'subduction', 'discretised_rsqsim'), exist_ok=True)
+    probs_h5_file = os.path.join(occResults, f"N0_b0_C0_S0_CC_{def_model}_{occ_suffix}_cumu_PPE.h5")
+
+    gdf = gpd.GeoDataFrame(sites_df, geometry=gpd.points_from_xy(sites_df.Lon, sites_df.Lat), crs='EPSG:2193')
+    gdf.to_file(os.path.join(occDir, 'subduction', 'discretised_rsqsim', f'rsq_site_locations_{site_name}.geojson'), driver="GeoJSON")
 else:
     probs_h5_file = os.path.join(procDir, run_name + '_' + os.path.basename(siteCSV).replace('.csv', f'_PPE_{tlen:.0e}.h5'.replace('+','')))
 
 if not os.path.exists(events_h5file):
     recalculate_displacements = True
 
-sites_df = pd.read_csv(siteCSV)
 
 if recalculate_displacements:
     # Set paths
@@ -159,6 +167,9 @@ if recalculate_displacements:
 
     # if os.path.exists(probs_h5_file):
     #     os.remove(probs_h5_file)
+    if not os.path.exists(probs_h5_file):
+        with h5.File(probs_h5_file, 'w') as h5file:
+            h5file.create_dataset('branch_weight', data=branch_weight)
 
     printProgressBar(0, n_sites, prefix=f"Writing 0/{n_sites} sites to h5file", suffix='', decimals=1, length=100, fill='█', printEnd="\r")
     with h5.File(probs_h5_file, 'r+') as h5file:
@@ -166,7 +177,8 @@ if recalculate_displacements:
         h5file.create_dataset('branch_weight', data=branch_weight)
         for site_ix in range(n_sites):
             site = f'{round(sites_lon[site_ix])}_{round(sites_lat[site_ix])}'
-            del h5file[site]
+            if site in h5file.keys():
+                del h5file[site]
             site_group = h5file.create_group(site)
             # Find the maximum limits of the exceedance probabilities (saves space rather than saving a load of zero arrays)
             try:
@@ -239,7 +251,12 @@ ds = xr.Dataset()
 sigmas = [2.275, 97.725]
 sigmas.sort()
 
-out_name = probs_h5_file.replace('.h5', '')
+if save2occ:
+    os.makedirs(os.path.join(occDir, 'weighted_mean_xarray'), exist_ok=True)
+    out_name = os.path.join(occDir, 'weighted_mean_xarray', run_name)
+
+else:
+    out_name = probs_h5_file.replace('.h5', '')
 
 do_disps = True
 if do_disps:
