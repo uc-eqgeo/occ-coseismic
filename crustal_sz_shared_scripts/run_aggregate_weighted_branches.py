@@ -18,16 +18,17 @@ slip_taper = False                           # True or False, only matters if cr
 fault_type = "sz"                       # "crustal", "sz" or "py"; only matters for single fault model + getting name of paired crustal subduction pickle files
 crustal_mesh_version = "_CFM"           # Name of the crustal mesh model version (e.g. "_CFM", "_CFM_steeperdip", "_CFM_gentlerdip")
 crustal_site_names = "_JDE_sites"   # Name of the sites geojson
-sz_site_names = ["_EastCoastNI_10km", "_SouthIsland_10km"]       # Name of the sites geojson
-sz_list_order = ["sz", "py"]         # Order of the subduction zones
-sz_names = ["hikkerk", "puysegur"]   # Name of the subduction zone
+sz_site_names = ["_EastCoastNI_10km", "_SouthIsland_10km", "_EastCoastNI_5km"]       # Name of the sites geojson
+sz_list_order = ["sz", "py", "rsq"]         # Order of the subduction zones
+sz_names = ["hikkerk", "puysegur", "rsqsim"]   # Name of the subduction zone
 outfile_extension = ""               # Optional; something to tack on to the end so you don't overwrite files
 nesi = False   # Prepares code for NESI runs
 testing = True   # Impacts number of samples runs, job time etc
 fakequakes = False  # Use fakequakes for the subduction zone (applied only to hikkerk)
 
 # Processing Flags (True/False)
-paired_crustal_sz = False      # Do you want to calculate the PPEs for a single fault model or a paired crustal/subduction model?
+paired_crustal_sz = True      # Do you want to calculate the PPEs for a single fault model or a paired crustal/subduction model?
+include_rsqsim = True         # Do you want to include the rsqsim branch in the weighted PPEs?
 load_random = False             # Do you want to uses the same grid for scenarios for each site, or regenerate a new grid for each site?
 calculate_fault_model_PPE = True   # Do you want to calculate PPEs for each branch?
 remake_PPE = True            # Recalculate branch PPEs from scratch, rather than search for pre-existing files (useful if have to stop processing...)
@@ -125,6 +126,11 @@ else:
         raise Exception("Can't have fault type = 'all' and paired_crustal_sz = False")
     fault_type = [fault_type]
 
+if include_rsqsim and not paired_crustal_sz:
+    raise Exception("Can't include rsqsim branch for single fault model")
+else:
+    fault_type += ['rsq']
+
 ######################################################
 
 def make_branch_weight_dict(branch_weight_file_path, sheet_name):
@@ -217,6 +223,7 @@ branch_weight_file_path = os.path.relpath(os.path.join(os.path.dirname(__file__)
 crustal_sheet_name = "crustal_weights_4_2"
 sz_sheet_name = "sz_weights_4_0"
 py_sheet_name = "py_weights_4_0"
+rsq_sheet_name = "rsqsim_weights_4_0"
 if fakequakes:
     sz_sheet_name += "_fq"
 
@@ -227,6 +234,8 @@ if 'sz' in fault_type:
     sheet_list.append(sz_sheet_name)
 if 'py' in fault_type:
     sheet_list.append(py_sheet_name)
+if 'rsq' in fault_type:
+    sheet_list.append(rsq_sheet_name)
 
 branch_weight_dict_list = []
 for sheet in sheet_list:
