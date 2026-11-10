@@ -1,10 +1,6 @@
 import os
-try:
-    import geopandas as gpd
-    from plotting_scripts import constrained_triangulation_grid, save_triangulation
-    from shapely.geometry import Point
-except:
-    os.system(f"echo Running on NESI. Some functions wont work....")
+from plotting_scripts import constrained_triangulation_grid, save_triangulation
+from shapely.geometry import Point
 from helper_scripts import make_qualitative_colormap, get_probability_color, percentile, dict_to_hdf5, hdf5_to_dict, write_sites_to_geojson, \
                            check_meta_h5_samples, remove_h5_samples
 import xarray as xr
@@ -15,6 +11,7 @@ import random
 import itertools
 import numpy as np
 import pandas as pd
+import geopandas as gpd
 import pickle as pkl
 from time import time, sleep
 import matplotlib
@@ -23,8 +20,7 @@ from matplotlib.patches import Rectangle
 import matplotlib.ticker as mticker
 from matplotlib.ticker import ScalarFormatter, FormatStrFormatter
 from scipy.sparse import csc_array, csr_array, hstack, csr_matrix
-from nesi_scripts import prep_nesi_site_list, prep_SLURM_submission, combine_site_cumu_PPE, \
-                         prep_combine_branch_list, prep_SLURM_combine_submission, prep_SLURM_weighted_sites_submission, \
+from nesi_scripts import prep_nesi_site_list, prep_SLURM_submission, prep_SLURM_weighted_sites_submission, \
                          slurm_timeleft, nesiprint
 import matplotlib.tri as mtri
 from concurrent.futures import ThreadPoolExecutor
@@ -65,61 +61,57 @@ def write_site_disp_dict(extension1, slip_taper, model_version_results_directory
     # load saved displacement data
     # disp dictionary has keys for each rupture id and displacement data for each site ( disp length = # of sites)
     # for grids, the disp_dict is still in grid shape instead of list form.
-    with open(f"../{model_version_results_directory}/{extension1}/all_rupture_disps_{extension1}{taper_extension}.pkl",
-              "rb") as fid:
-        rupture_disp_dictionary = pkl.load(fid)
-
-    ###### reshape displacement data to be grouped by site location.
-    site_coords = np.array([])
-    key = 0
-    while site_coords.shape[0] == 0:
-        rupt = list(rupture_disp_dictionary.keys())[key]
-        site_coords = rupture_disp_dictionary[rupt]["site_coords"]
-        key += 1
-    site_names = rupture_disp_dictionary[rupt]["site_name_list"]
-
     # makes a list of lists. each item is a rupture scenario that contains a list of displacements at each site.
     # could probably simplify this because it's the same shape as the dictionary, but I'm not sure how to do that yet
     # and this is easier to understand I think.
     disps_by_scenario = []
     annual_rates_by_scenario = []
-    for ix, rupture_id in enumerate(rupture_disp_dictionary.keys()):
-        print(f"\tPreparing disps by scenario... {ix}\{len(rupture_disp_dictionary.keys())}", end='\r')
-        disps = np.zeros(len(site_names))
-        non_zero_disps = np.array(rupture_disp_dictionary[rupture_id]["v_disps_m"])
-        if non_zero_disps.shape[0] == 0:
-            continue
-        disps[non_zero_disps[:, 0].astype(int)] = non_zero_disps[:, 1]
-        disps_by_scenario.append(disps)
-        annual_rate = rupture_disp_dictionary[rupture_id]["annual_rate"]
-        annual_rates_by_scenario.append(annual_rate)
-    print('')
+
+    with h5.File(f"../{model_version_results_directory}/{extension1}/all_rupture_disps_{extension1}{taper_extension}.h5", 'r') as rupture_disp_h5:
+        site_names = [site.decode() for site in rupture_disp_h5['site_name_list']]
+        site_coords = rupture_disp_h5['site_coords'][:]
+        ruptures = list(rupture_disp_h5.keys() - {'site_name_list', 'site_coords'})
+        n_sites, n_ruptures = len(site_names), len(ruptures)
+
+        for ix, rupture_id in enumerate(ruptures, 1):
+            print(f"\tPreparing disps by scenario... {ix}\{n_ruptures}", end='\r')
+            disps = np.zeros(n_sites)
+            non_zero_disps = np.array(rupture_disp_h5[rupture_id]["v_disps_m"])
+            if non_zero_disps.shape[0] == 0:
+                continue
+            disps[non_zero_disps[:, 0].astype(int)] = non_zero_disps[:, 1]
+            disps_by_scenario.append(disps)
+            annual_rates_by_scenario.append(rupture_disp_h5[rupture_id]["annual_rate"][()])
+        print('')
+
     # list of lists. each item is a site location that contains displacements from each scenario (disp list length =
     # number of rupture scenarios)
     disps_by_location = []
     scenarios_with_disps = []
-    #annual_rates_by_location = []
-    for site_num in range(len(site_names)):
-        print(f"\tPreparing disps by location... {site_num}\{len(site_names)}", end='\r')
+    for site_num in range(n_sites):
+        print(f"\tPreparing disps by location... {site_num}\{n_sites}", end='\r')
         site_disp = np.array([scenario[site_num] for scenario in disps_by_scenario])
         disp_ix = [ix for ix, disp in enumerate(site_disp) if disp != 0]
         disps_by_location.append(site_disp[disp_ix].tolist())
         scenarios_with_disps.append(disp_ix)
-        # annual_rates_by_location.append(annual_rates_by_scenario)
     print('')
+
     # make dictionary of displacements and other data. key is the site name.
-    if os.path.exists(site_disp_h5_file):
-        os.remove(site_disp_h5_file)
     with h5.File(site_disp_h5_file, "w") as site_disp_PPEh5:
         site_disp_PPEh5.create_dataset("rates", data=annual_rates_by_scenario)
         for i, site in enumerate(site_names):
-            print(f"\tWriting sites to {site_disp_h5_file}... {i}\{len(site_names)}", end='\r')
+            print(f"\tWriting sites to {site_disp_h5_file}... {i}\{n_sites}", end='\r')
             site_group = site_disp_PPEh5.create_group(site)
             site_group.create_dataset("disps", data=disps_by_location[i])
             site_group.create_dataset("disps_ix", data=scenarios_with_disps[i])
             site_group.create_dataset("site_coords", data=site_coords[i])
+        # Re-add these here, so later on don't need to search every site when creating all_branch_disp_dict after cumu_PPE
+        branch_site_coords = [[siteId, str(Lon), str(Lat)] for siteId, [Lon, Lat] in zip(site_names, site_coords)]
+        site_disp_PPEh5.create_dataset("site_coords", data=np.array(branch_site_coords, dtype="S"))
     print('')
-    return 
+    sleep(0.1) # Slight break as very next line is to reaccess site_disp_h5_file, so this gives time for it to close
+    return
+
 
 def printProgressBar (iteration, total, prefix = '', suffix = '', decimals = 1, length = 100, fill = '█', printEnd = "\r"):
     """
@@ -142,6 +134,7 @@ def printProgressBar (iteration, total, prefix = '', suffix = '', decimals = 1, 
     if iteration == total: 
         print()
 
+
 def time_elasped(current_time, start_time, site_num=None, decimal=False):
     elapsed_time = current_time - start_time
     if site_num is not None:
@@ -160,6 +153,7 @@ def time_elasped(current_time, start_time, site_num=None, decimal=False):
         else:
             return "{:0>2}:{:0>2}:{:0>2}.{:.0f}".format(int(hours), int(minutes), int(seconds), rem * 10)
 
+
 def get_all_branches_site_disp_dict(branch_weight_dict, gf_name, slip_taper, model_version_results_directory):
     """
     Combine all site_disp_dicts for a each branch of a fault model into a single dictionary
@@ -175,7 +169,7 @@ def get_all_branches_site_disp_dict(branch_weight_dict, gf_name, slip_taper, mod
         # this extracts the rates from the solution directory, but it is not scaled by the rate scaling factor
         # multiply the rates by the rate scaling factor
         rate_scaling_factor = branch_weight_dict[branch_id]["S"]
-        branch_site_disp_dict_file = f"../{model_version_results_directory}/{extension1}/branch_site_disp_dict_{extension1}_S{str(rate_scaling_factor).replace('.', '')}{taper_extension}.h5"
+        branch_site_disp_dict_file = f"../{model_version_results_directory}/{extension1}/branch_site_disp_dict_{extension1}{taper_extension}.h5"
         branch_cumu_file = f"../{model_version_results_directory}/{extension1}/{branch_id}_meta.h5"
         if os.path.exists(branch_site_disp_dict_file):
             try:  # check in case h5 is corrupted
@@ -187,10 +181,13 @@ def get_all_branches_site_disp_dict(branch_weight_dict, gf_name, slip_taper, mod
             write_site_disp_dict(extension1, slip_taper=slip_taper, model_version_results_directory=model_version_results_directory, site_disp_h5_file=branch_site_disp_dict_file)
 
         with h5.File(branch_site_disp_dict_file, "a") as branch_h5:
-            if "scaled_rates" not in branch_h5.keys():
-                # multiply each value in the rates array by the rate scaling factor
-                branch_h5.create_dataset("scaled_rates", data=branch_h5["rates"][:] * rate_scaling_factor)
+            if 'scaled_rates' not in branch_h5:
+                branch_h5.create_group('scaled_rates')
 
+            scaled_rate = f"rates_S{str(rate_scaling_factor).replace('.', '')}"
+            if scaled_rate not in branch_h5['scaled_rates']:
+                # multiply each value in the rates array by the rate scaling factor
+                branch_h5['scaled_rates'].create_dataset(scaled_rate, data=branch_h5["rates"][:] * rate_scaling_factor)
 
         all_branches_site_disp_dict[branch_id] = {"site_disp_dict":branch_site_disp_dict_file,
                                                 "branch_weight":branch_weight_dict[branch_id]["total_weight_RN"],
@@ -431,7 +428,7 @@ def prepare_scenario_arrays(branch_site_disp_dict_file, randdir, time_intervals,
                         sd_samples, sd_rupts = displacement_errs.shape
                         if all([samples == sd_samples, rupts == sd_rupts, interval_scenarios.data.shape[0] == displacement_errs.data.shape[0]]):
                             make_displacements = False
-                            print(f"\t\tUsing pre-made slip uncertainty for {interval} years...")
+                            print(f"\t\tUsing pre-made slip uncertainties for {interval} years...")
 
                     if make_displacements:
                         print(f"\t\tCreating pre-made slip uncertainties for {interval} years...")
@@ -443,6 +440,7 @@ def prepare_scenario_arrays(branch_site_disp_dict_file, randdir, time_intervals,
         step = int(1e8 / n_samples)  # step size for poisson sampling (100,000,000 elements per run, ~9GB)
         step = step if step < rates.shape[0] else rates.shape[0]  # ensure step is not larger than number of ruptures
         for interval in process_intervals:
+            print(f"\t\tCreating rates and slip uncertainty for {interval} years...")
             scenarios = csc_array(rng.poisson(float(interval) * rates[0:step], size=(int(n_samples), step)))
             for ii in range(step, n_ruptures, step):
                 scenarios = hstack([scenarios, csc_array(rng.poisson(float(interval) * rates[ii:ii + step], size=(int(n_samples), len(rates[ii:ii + step]))))])
@@ -460,7 +458,7 @@ def prepare_scenario_arrays(branch_site_disp_dict_file, randdir, time_intervals,
 def get_cumu_PPE(slip_taper, model_version_results_directory, branch_site_disp_dict, site_ids, n_samples,
                  extension1, branch_key="nan", time_interval=[100], sd=0.4, error_chunking=1000, scaling='', load_random=False,
                  thresh_lims=[0, 3], thresh_step=0.01, NSHM_branch=True, single_site=None,
-                 crustal_model_dir="", subduction_model_dirs="", cumu_PPEh5_file='', scenario_dir='', save_errors=False, sed_PPE=True):
+                 crustal_model_dir="", subduction_model_dirs="", cumu_PPEh5_file='', scenario_dir='', save_errors=False, sed_PPE=False):
     """
     Must first run get_site_disp_dict to get the dictionary of displacements and rates, with 1 sigma error bars
 
@@ -476,7 +474,7 @@ def get_cumu_PPE(slip_taper, model_version_results_directory, branch_site_disp_d
     """
     commence = time()
 
-    print(f'\tCalculating cumulative PPE scenarios...')
+    print(f'\tCalculating cumulative {"and SED " if sed_PPE else ""}PPE scenarios...')
     procdir = os.path.relpath(os.path.dirname(__file__) + '/..')
     if numba_flag:
         _ = calc_thresholds(np.arange(0, 1, 0.1), np.ones((2, 10, 100)))
@@ -667,48 +665,57 @@ def get_cumu_PPE(slip_taper, model_version_results_directory, branch_site_disp_d
                 print(f"\tGenerate disp_scenarios: {time() - lap:.5f} s")
                 lap = time()
             # multiplies displacement by the uncertainty multiplier
+            # Limitation - if one rupture occurs repeatedly in a scenario, same uncertainty applied to all ruptures
+            # within that scenario
             disp_scenarios.data *= disp_uncertainty
             if benchmarking:
                 print(f"\tApply disp_uncertainty: {time() - lap:.5f} s")
                 lap = time()
 
             if sed_PPE:
-                # Calculate single
+                # Calculate single event displacement exceedances
                 lsed = time()
-                SED_step = 0.1
-                if disp_scenarios.data.shape[0] == 0:
-                    up_SED_PPE, down_SED_PPE = np.array([0]), np.array([0])
-                    up_SED_thresh, down_SED_thresh = np.array([0]), np.array([0])
-                else:
-                    up_scenarios_ix = np.where(disp_scenarios.data > 0)[0]
-                    down_scenarios_ix = np.where(disp_scenarios.data < 0)[0]
+                SED_MIN, SED_MAX, SED_STEP = 0, 10, 0.1
+                SED_THRESH = np.arange(SED_MIN, SED_MAX + SED_STEP, SED_STEP)
+                up_SED_PPE, down_SED_PPE = np.array([0]), np.array([0])
+                if disp_scenarios.data.size:
+                    sed = disp_scenarios.data / scenarios.data
+                    # In event of only 1 rupture, disp_scenarios is csc_array not coo
+                    sed_scenarios = disp_scenarios.indices if isinstance(disp_scenarios, csc_array) else disp_scenarios.row
+
+                    up_scenarios_ix, down_scenarios_ix = sed > 0, sed < 0
+                    up_sed_max, down_sed_max = np.zeros(n_samples), np.zeros(n_samples)
                     if benchmarking:
                         print(f"\t\tSED_PPE scenario_ix: {time() - lsed:.5f} s")
                         lsed = time()
-                    up_SED = csc_array((np.ceil(disp_scenarios.data[up_scenarios_ix] / SED_step) * SED_step, (disp_scenarios.row[up_scenarios_ix], disp_scenarios.col[up_scenarios_ix])), shape=disp_scenarios.shape)
-                    down_SED = csc_array((np.floor(disp_scenarios.data[down_scenarios_ix] / SED_step) * SED_step, (disp_scenarios.row[down_scenarios_ix], disp_scenarios.col[down_scenarios_ix])), shape=disp_scenarios.shape)
+
+                    up_SED = np.ceil(sed[up_scenarios_ix] / SED_STEP) * SED_STEP
+                    down_SED = np.floor(sed[down_scenarios_ix] / SED_STEP) * SED_STEP
                     if benchmarking:
                         print(f"\t\tSED_PPE SED arrays: {time() - lsed:.5f} s")
                         lsed = time()
-                    up_SED_thresh = np.unique(up_SED.data - SED_step)
-                    up_SED_PPE = np.zeros_like(up_SED_thresh)
 
-                    for ix, PPE in enumerate(up_SED_thresh):
-                        up_SED_PPE[ix] = np.where((up_SED > PPE).sum(axis=1))[0].shape[0] / n_samples
+                    if up_SED.size:
+                        np.maximum.at(up_sed_max, sed_scenarios[up_scenarios_ix], up_SED)
+                        scenario_max = np.sort(up_sed_max[up_sed_max > 0])
 
-                    if benchmarking:
-                        print(f"\t\tSED_PPE Up Complete: {time() - lsed:.5f} s")
-                        lsed = time()
+                        n_exceed = scenario_max.size - np.searchsorted(scenario_max, SED_THRESH, side="right")
+                        up_SED_PPE = n_exceed[n_exceed > 0] / n_samples
 
-                    down_SED_thresh = np.unique(down_SED.data + SED_step)[::-1]
-                    down_SED_PPE = np.zeros_like(down_SED_thresh)
+                        if benchmarking:
+                            print(f"\t\tSED_PPE Up Complete: {time() - lsed:.5f} s")
+                            lsed = time()
 
-                    for ix, PPE in enumerate(down_SED_thresh):
-                        down_SED_PPE[ix] = np.where((down_SED < PPE).sum(axis=1))[0].shape[0] / n_samples
+                    if down_SED.size:
+                        np.minimum.at(down_sed_max, sed_scenarios[down_scenarios_ix], down_SED)
+                        scenario_min = np.sort(down_sed_max[down_sed_max < 0])
 
-                    if benchmarking:
-                        print(f"\t\tSED_PPE Down Complete: {time() - lsed:.5f} s")
-                        lsed = time()
+                        n_exceed = np.searchsorted(scenario_min, -SED_THRESH, side="left")
+                        down_SED_PPE = n_exceed[n_exceed > 0] / n_samples
+
+                        if benchmarking:
+                            print(f"\t\tSED_PPE Down Complete: {time() - lsed:.5f} s")
+                            lsed = time()
                 if benchmarking:
                     print(f"\tSED_PPE Calculated Total: {time() - lap:.5f} s")
                     lap = time()
@@ -760,8 +767,7 @@ def get_cumu_PPE(slip_taper, model_version_results_directory, branch_site_disp_d
                                              "exceedance_probs_down": exceedance_probs_down[exceedance_probs_down != 0]}
 
             if sed_PPE:
-                site_dict[investigation_time]["SED_PPE"] = {"up_SED_thresh": up_SED_thresh, 
-                                                            "down_SED_thresh": down_SED_thresh, 
+                site_dict[investigation_time]["SED_PPE"] = {"SED_THRESH": [SED_MIN, SED_MAX, SED_STEP],
                                                             "up_SED_PPE": up_SED_PPE,
                                                             "down_SED_PPE": down_SED_PPE}
 
@@ -854,12 +860,13 @@ def get_cumu_PPE(slip_taper, model_version_results_directory, branch_site_disp_d
             dict_to_hdf5(PPEh5, site_PPE_dict, replace_groups=True)
 
     if benchmarking:
-        print(f"Total Time: {time() - commence:.5f} s")
+        nesiprint(f"\nTotal Time: {time() - commence:.5f} s")
     
     return
 
+
 def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_directory, slip_taper, n_samples, outfile_extension, inv_sites=[],
-                              nesi=False, nesi_step = None, hours : int = 0, mins: int= 3, mem: int= 5, cpus: int= 1, account: str= '',
+                              nesi=False, nesi_step = None, hours : int = 0, mins: int= 3, mem=2, cpus: int= 1, account: str= '',
                               time_interval=['100'], sd=0.4, n_array_tasks=1000, min_tasks_per_array=100, job_time=3, load_random=False,
                               remake_PPE=True, sbatch=False, thresh_lims=[0, 3], thresh_step=0.01, calculate_SED=False):
     """ This function takes the branch dictionary and calculates the PPEs for each branch.
@@ -882,7 +889,7 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
     if nesi:
         if nesi_step == 'prep' and os.path.exists(f"../{model_version_results_directory}/site_name_list.txt"):
             os.remove(f"../{model_version_results_directory}/site_name_list.txt")
-        if nesi_step == 'combine':
+        if nesi_step == 'finish':
             if os.path.exists(f"../{model_version_results_directory}/branch_combine_list.txt"):
                 os.remove(f"../{model_version_results_directory}/branch_combine_list.txt")
             if os.path.exists(f"../{model_version_results_directory}/combine_site_meta.pkl"):
@@ -892,7 +899,6 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
 
     branch_weight_list = []
     fault_model_allbranch_PPE_dict = {}
-    combine_branches = 0
     n_jobs = 0
     inv_sites = set(inv_sites)
     for counter, branch_id in enumerate(branch_weight_dict.keys()):
@@ -907,7 +913,7 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
         branch_site_disp_dict_file = f"../{model_version_results_directory}/{extension1}/branch_site_disp_dict_{extension1}{taper_extension}.h5"
         if os.path.exists(branch_site_disp_dict_file):
             with h5.File(branch_site_disp_dict_file, 'r') as branch_h5:
-                site_set = set(branch_h5.keys()) - {'rates', 'scaled_rates'}
+                site_set = {site.decode() for site in branch_h5['site_coords'][:, 0]} - {'rates', 'scaled_rates', 'site_coords'}
             missing_sites = inv_sites - site_set
             if len(missing_sites) > 0:
                 write_site_disp_dict(extension1, slip_taper=slip_taper, model_version_results_directory=model_version_results_directory, site_disp_h5_file=branch_site_disp_dict_file)
@@ -922,12 +928,12 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
             # Extract rates from the NSHM solution directory, but it is not scaled by the rate scaling factor
             write_site_disp_dict(extension1, slip_taper=slip_taper, model_version_results_directory=model_version_results_directory, site_disp_h5_file=branch_site_disp_dict_file)
             with h5.File(branch_site_disp_dict_file, "a") as branch_site_disp_dict:
-                site_set = set(branch_site_disp_dict.keys()) - {'rates'}
+                site_set = set(branch_site_disp_dict.keys()) - {'rates', 'scaled_rates', 'site_coords'}
                 # multiply each value in the rates array by the rate scaling factor
                 branch_site_disp_dict.create_group('scaled_rates')
                 branch_site_disp_dict['scaled_rates'].create_dataset(f"rates_S{str(rate_scaling_factor).replace('.', '')}", data=branch_site_disp_dict["rates"][:] * rate_scaling_factor)
 
-        fault_model_allbranch_PPE_dict[branch_id] = f"../{model_version_results_directory}/{extension1}/{branch_id}{taper_extension}_sites"
+        fault_model_allbranch_PPE_dict[branch_id] = f"../{model_version_results_directory}/{extension1}/{branch_id}{outfile_extension}{taper_extension}_sites"
         fault_branch_meta_h5 = f"{fault_model_allbranch_PPE_dict[branch_id][:-6]}_meta.h5"
         os.makedirs(fault_model_allbranch_PPE_dict[branch_id], exist_ok=True)
 
@@ -935,9 +941,9 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
         thresholds = np.round(np.arange(thresh_lims[0], thresh_lims[1] + thresh_step, thresh_step), 4)
         
         if not remake_branch_PPE:
-            print(f'\tChecking for existing PPE from {n_samples:,d} scenarios at each site...')
-            well_processed_sites = check_meta_h5_samples(fault_branch_meta_h5, fault_model_allbranch_PPE_dict[branch_id], inv_sites, n_samples, time_interval, branch_weight)
-            process_intervals = [interval for interval in well_processed_sites if len(well_processed_sites[interval]) < len(inv_sites)]  # Don't load arrays for fully processed time intervals
+            print(f'\tChecking for existing cumu {"and SED " if calculate_SED else ""}PPE from {n_samples:,d} scenarios at each site...')
+            well_processed_sites = check_meta_h5_samples(fault_branch_meta_h5, fault_model_allbranch_PPE_dict[branch_id], inv_sites, n_samples, time_interval, branch_weight, calculate_SED)
+            process_intervals = [interval.strip("_SED") for interval in well_processed_sites if len(well_processed_sites[interval]) < len(inv_sites)]  # Don't load arrays for fully processed time intervals
             well_processed_sites = set.intersection(*well_processed_sites.values())
         else:
             remove_h5_samples(fault_branch_meta_h5, fault_model_allbranch_PPE_dict[branch_id], inv_sites, time_interval, branch_weight)
@@ -966,18 +972,6 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
                         branch_meta_h5.create_dataset('branch_weight', data=branch_weight)
                 prep_nesi_site_list(model_version_results_directory, branch_id, prep_list, extension1, S=f"_S{str(rate_scaling_factor).replace('.', '')}")
                 continue
-            elif nesi_step == 'combine':
-                #+ Use of single site makes this unnessecary
-                if sbatch:
-                    print(f"\tPreparing NESI combination for {fault_model_allbranch_PPE_dict[branch_id]}....")
-                    prep_combine_branch_list(branch_site_disp_dict_file, model_version_results_directory, extension1, branch_h5file=fault_model_allbranch_PPE_dict[branch_id],
-                                        taper_extension=taper_extension, S=f"_S{str(rate_scaling_factor).replace('.', '')}", weight=branch_weight_list[-1], thresholds=thresholds, sites=prep_list)
-                    combine_branches += 1
-                    continue
-                else:
-                    print(f"\tCombining site dictionaries into {fault_model_allbranch_PPE_dict[branch_id]}....")
-                    combine_site_cumu_PPE(prep_list, model_version_results_directory, extension1, branch_h5file=fault_model_allbranch_PPE_dict[branch_id],
-                                        taper_extension=taper_extension, S=f"_S{str(rate_scaling_factor).replace('.', '')}", thresholds=thresholds)
 
         else:
             if os.path.exists(fault_model_allbranch_PPE_dict[branch_id]) and not remake_branch_PPE:
@@ -994,17 +988,35 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
                              thresh_lims=thresh_lims, thresh_step=thresh_step, cumu_PPEh5_file=fault_model_allbranch_PPE_dict[branch_id],
                              scenario_dir=scenario_dir, single_site=fault_model_allbranch_PPE_dict[branch_id], sed_PPE=calculate_SED)
 
-        if not all([nesi, nesi_step == 'combine', sbatch]):
-            completed_sites = set(prep_list)
+        if not all([nesi, nesi_step == 'finish', sbatch]):
+            print(f"\tUpdating {fault_branch_meta_h5}...")
             with h5.File(fault_branch_meta_h5, "a") as branch_meta_h5:
                 if 'branch_weight' in branch_meta_h5.keys():
                     del branch_meta_h5['branch_weight']
                 branch_meta_h5.create_dataset('branch_weight', data=branch_weight_list[-1])
-                
-                if str(n_samples) in branch_meta_h5:
-                    completed_sites |= {id.decode() for id in branch_meta_h5[str(n_samples)][:]}
-                    del branch_meta_h5[str(n_samples)]
-                branch_meta_h5.create_dataset(str(n_samples), data=list(completed_sites))
+
+                for interval in [k for interval in process_intervals for k in ([interval, f"{interval}_SED"] if calculate_SED else [interval])]:
+                    completed_sites = set(prep_list)
+                    if interval not in branch_meta_h5:
+                        branch_meta_h5.create_group(interval)
+                    if str(n_samples) in branch_meta_h5[interval]:
+                        completed_sites |= {id.decode() for id in branch_meta_h5[interval][str(n_samples)][:]}
+                        del branch_meta_h5[interval][str(n_samples)]
+                    branch_meta_h5[interval].create_dataset(str(n_samples), data=list(completed_sites))
+                    if not calculate_SED:
+                        # Remove sites from SED tracking log
+                        if f"{interval}_SED" in branch_meta_h5:
+                            if "0" not in branch_meta_h5[f"{interval}_SED"]:
+                                branch_meta_h5[f"{interval}_SED"].create_dataset("0", data=[])
+                            for key in branch_meta_h5[f"{interval}_SED"]:
+                                if key == "0":
+                                    site_list = list({site.decode() for site in branch_meta_h5[f"{interval}_SED"][key][:]} | set(prep_list))
+                                else:
+                                    site_list = list({site.decode() for site in branch_meta_h5[f"{interval}_SED"][key][:]} - set(prep_list))
+                                del branch_meta_h5[f"{interval}_SED"][key]
+                                if len(site_list) > 0:
+                                    branch_meta_h5[f"{interval}_SED"].create_dataset(key, data=site_list)
+                    
                 if 'site_coords' in branch_meta_h5:
                     site_coord_dict = dict([[site.decode(), [float(lon), float(lat)]] for site, lon, lat in branch_meta_h5['site_coords'][:]])
                 else:
@@ -1017,7 +1029,6 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
                         del branch_meta_h5['site_coords']
                     branch_meta_h5.create_dataset('site_coords', data=[[site, str(lon), str(lat)] for site, [lon, lat] in site_coord_dict.items()])
 
-    n_sites = len(prep_list)
     if nesi and nesi_step == 'prep':
         # n_jobs = len(branch_weight_dict.keys()) * n_sites
         tasks_per_array = np.ceil(n_jobs / n_array_tasks)
@@ -1027,51 +1038,43 @@ def make_fault_model_PPE_dict(branch_weight_dict, model_version_results_director
         hours, secs = divmod(array_time, 3600)
         mins = np.ceil(secs / 60)
         n_tasks = int(np.ceil(n_jobs / tasks_per_array))
-        print('\nCreating SLURM submission script....')
+        nesiprint(f'\nCreating SLURM submission script for {n_jobs:,d} jobs....')
         prep_SLURM_submission(model_version_results_directory, int(tasks_per_array), int(n_tasks), hours=int(hours), mins=int(mins), job_time=job_time, mem=mem, cpus=cpus,
                               account=account, time_interval=process_intervals, n_samples=n_samples, sd=sd, thresh_lims=thresh_lims, thresh_step=thresh_step)
-        raise Exception(f"Now run\n\tsbatch ../{model_version_results_directory}/cumu_PPE_slurm_task_array.sl")
+        nesiprint(f"Now run")
+        nesiprint(f"\t\tsbatch ../{model_version_results_directory}/cumu_PPE_slurm_task_array.sl")
+        sleep(5)
+        os._exit(0)
 
-    elif nesi and nesi_step == 'combine' and sbatch:
-        #+ Use of single site makes this unnessecary
-        tasks_per_array = np.ceil(combine_branches / n_array_tasks)
-        min_branches_per_array = 1
-        if tasks_per_array < min_branches_per_array:
-            tasks_per_array = min_branches_per_array
-        time_per_site = 1
-        array_time = 60 + time_per_site * n_sites * tasks_per_array
-        hours, secs = divmod(array_time, 3600)
-        mins = np.ceil(secs / 60)
-        n_tasks = int(np.ceil(combine_branches / tasks_per_array))
-        print('\nCreating SLURM submission script....')
-        combine_dict_file = f"../{model_version_results_directory}/combine_site_meta.pkl"
-        branch_combine_list_file = f"../{model_version_results_directory}/branch_combine_list.txt"
-        prep_SLURM_combine_submission(combine_dict_file, branch_combine_list_file, model_version_results_directory,
-                                      int(tasks_per_array), int(n_tasks), hours=int(hours), mins=int(mins), mem=10, account=account)
-        raise Exception(f"Now run\n\tsbatch ../{model_version_results_directory}/combine_sites.sl")
     else:
-        print('Building all branch PPE dictionary....')
-        branch_list = [branch_id for branch_id in branch_weight_dict.keys()]
-
-        site_coords_dict = {}
-        with h5.File(branch_site_disp_dict_file, "r") as branch_h5:
-            for site in site_set:
-                site_coords_dict[site] = branch_h5[site]['site_coords'][:]
-        fault_model_allbranch_PPE_dict['meta'] = {'branch_ids': branch_list, 'site_ids': list(site_set), 'branch_weights': branch_weight_list, 'site_coords_dict': site_coords_dict}
-
+        print('Updating all branch PPE dictionary....')
         outfile_name = f"all_branch_PPE_dict{outfile_extension}{taper_extension}"
+        all_branch_file = f"../{model_version_results_directory}/{outfile_name}.pkl"
+
+        if os.path.exists(all_branch_file):
+            with open(f"../{model_version_results_directory}/{outfile_name}.pkl", "rb") as f:
+                all_branch_PPE_dict = pkl.load(f)
+        else:
+            all_branch_PPE_dict = {'meta': {'branch_ids': [], 'branch_weights': [], 'site_coords_dict': {}}}
+        all_branch_weight_dict = dict(zip(all_branch_PPE_dict['meta']['branch_ids'], all_branch_PPE_dict['meta']['branch_weights']))
+
+        # Update branch weights with newly processed branches
+        all_branch_weight_dict.update(dict(zip(list(branch_weight_dict.keys()), branch_weight_list)))
+        all_branch_PPE_dict['meta']['branch_ids'] = list(all_branch_weight_dict.keys())
+        all_branch_PPE_dict['meta']['branch_weights'] = list(all_branch_weight_dict.values())
+
+        # Identify any new sites that were processed in this run, and store their coordinates
+        with h5.File(branch_site_disp_dict_file, "r") as branch_h5:
+            new_site_coords_dict = dict([[site.decode(), [int(float(lon)), int(float(lat))]] for site, lon, lat in branch_h5['site_coords'][:]])
+        all_branch_PPE_dict['meta']['site_coords_dict'].update(new_site_coords_dict)
+        all_branch_PPE_dict.update(fault_model_allbranch_PPE_dict)
+        
         print(f"\nSaving {model_version_results_directory}/{outfile_name}.pkl....")
         with open(f"../{model_version_results_directory}/{outfile_name}.pkl", "wb") as f:
-            pkl.dump(fault_model_allbranch_PPE_dict, f)
+            pkl.dump(all_branch_PPE_dict, f)
 
-        with h5.File(fault_branch_meta_h5, 'r+') as meta_h5:
-            for interval in process_intervals:
-                if str(n_samples) in meta_h5[interval]:
-                    prep_list = list(set(prep_list) | {site.decode() for site in meta_h5[process_intervals[0]][str(n_samples)][:]})
-                    del meta_h5[interval][str(n_samples)]
-                meta_h5[interval].create_dataset(str(n_samples), data=prep_list)
+        return all_branch_PPE_dict
 
-        return fault_model_allbranch_PPE_dict
 
 def check_completed_weighted_sites(weighted_h5, requested_sites, time_interval, thresh_lims=[0, 3], thresh_step=0.01, n_samples=100000):
         # Check sites individually to see if they have been processed
@@ -1097,6 +1100,7 @@ def check_completed_weighted_sites(weighted_h5, requested_sites, time_interval, 
                 intervals_list.append(time_interval)
         return site_list, intervals_list
 
+
 def calc_array_times(site_list, min_tasks_per_array=100, n_array_tasks=100, job_time=60):
     # Calculate number of task arrays and required time for each array
     n_sites = len(site_list)
@@ -1110,8 +1114,9 @@ def calc_array_times(site_list, min_tasks_per_array=100, n_array_tasks=100, job_
 
     return tasks_per_array, n_array_tasks, hours, mins
 
+
 def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_extension, slip_taper, site_list=[], thresh_lims=[0, 3], thresh_step=0.01, nesi=False, nesi_step='prep', n_samples=100000,
-                               min_tasks_per_array=100, n_array_tasks=100, mem=10, cpus=1, account='', job_time=60, remake_PPE=False, time_interval=['100']):
+                               min_tasks_per_array=100, n_array_tasks=100, mem=10, cpus=1, account='', job_time=60, remake_PPE=False, time_interval=['100'], rate_scaling=True, dip_models=False):
     """takes all the branch PPEs and combines them based on the branch weights into a weighted mean PPE dictionary
 
     :param fault_model_PPE_dict: The dictionary has PPEs for each branch (or branch pairing).
@@ -1126,10 +1131,16 @@ def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_exte
         taper_extension = ""
 
     unique_id_list = fault_model_PPE_dict['meta']['branch_ids']
+    if not rate_scaling:
+        unique_id_list = [branch for branch in unique_id_list if branch.split("_")[3] == "S10"]
+    if dip_models:
+        unique_id_list = [branch for branch in unique_id_list if any(dipmod in branch for dipmod in ['_Dmin', '_Dmax', '_Dpref'])]
+    else:
+        unique_id_list = [branch for branch in unique_id_list if all(dipmod not in branch for dipmod in ['_Dmin', '_Dmax', '_Dpref'])]
     # site_list = fault_model_PPE_dict['meta']['site_ids']
 
     # weight the probabilities by NSHM branch weights to get a weighted mean
-    branch_weights = np.array(fault_model_PPE_dict['meta']['branch_weights'])
+    branch_weights = np.array([fault_model_PPE_dict['meta']['branch_weights'][fault_model_PPE_dict['meta']['branch_ids'].index(branch)] for branch in unique_id_list])
 
     # need a more elegant solution to this I think
     thresholds = np.round(np.arange(thresh_lims[0], thresh_lims[1] + thresh_step, thresh_step), 4)
@@ -1143,7 +1154,7 @@ def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_exte
     exceed_type_list = ["up", "down"]
 
     # Check if previous h5 exists. If it does, preserve it until new weighted mean file is complete
-    weighted_h5_file = f"../{out_directory}/weighted_mean_PPE_dict{outfile_extension}{taper_extension}.h5"
+    weighted_h5_file = f"../{out_directory}/weighted_mean_PPE_dict_{len(unique_id_list)}_branch{outfile_extension}{taper_extension}.h5"
     model_directory = '/'.join(fault_model_PPE_dict[unique_id_list[0]].split('/')[1:-2])
 
     if os.path.exists(weighted_h5_file):
@@ -1172,12 +1183,12 @@ def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_exte
         site_list, intervals_list = check_completed_weighted_sites(weighted_h5, requested_sites, time_interval, thresh_lims=thresh_lims, thresh_step=thresh_step, n_samples=n_samples)
 
     if len(site_list) == 0:
-        print(f"All sites have been processed. Skipping...")
+        print(f"All sites have been processed in {len(unique_id_list)} branches. Skipping...")
         weighted_h5.close()
         write_sites_to_geojson(weighted_h5_file, time_interval)
         return
     else:
-        print(f"{len(site_list)}/{len(requested_sites)} requested sites need processing...")
+        print(f"{len(site_list)}/{len(requested_sites)} requested sites need processing from {len(unique_id_list)} branches...")
 
     if not nesi:
         start = time()
@@ -1233,12 +1244,13 @@ def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_exte
                 for site in site_list:
                     f.write(f"../{out_directory}/weighted_sites/{site}.h5\n")
     
-            tasks_per_array, n_array_tasks, hours, mins = calc_array_times(site_list, min_tasks_per_array, n_array_tasks, job_time)
+            tasks_per_array, n_array_tasks, hours, mins = calc_array_times(site_list, min_tasks_per_array, n_array_tasks, job_time * len(unique_id_list))
 
             slurm_file = prep_SLURM_weighted_sites_submission(out_directory, tasks_per_array, n_array_tasks, site_file,
-                                         hours=int(hours), mins=int(mins), mem=mem, cpus=cpus, account=account, job_time=job_time)
+                                         hours=int(hours), mins=int(mins), mem=mem, cpus=cpus, account=account, job_time=job_time * len(unique_id_list))
 
-            raise Exception(f"Now run\n\tsbatch {slurm_file}")
+            print(f"Now run for {len(unique_id_list)} branches\n\tsbatch {slurm_file}")
+            os._exit(0)
         
         elif nesi_step == 'combine':
             if len(os.popen('echo $SLURM_JOB_ID').read().strip()) > 0:
@@ -1288,8 +1300,7 @@ def get_weighted_mean_PPE_dict(fault_model_PPE_dict, out_directory, outfile_exte
                 if all_intervals_prepared:
                     # Remove the site file if it has added all requested intervals into the weighted_h5
                     # If not, preserve as it'll need to be reprocessed
-                    pass
-                    # os.remove(site_h5_file)
+                    os.remove(site_h5_file)
                 sites_added += 1
                 elapsed = time_elasped(time(), start, decimal=False)
                 printProgressBar(ix + 1, len(site_list), prefix=f'\tAdding Site {site}', suffix=f'Complete {elapsed} ({(time()-start) / max([sites_added, 1]):.2f}s/site)', length=50)
@@ -1374,12 +1385,13 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
 
     # Check that all sites exists as a crustal site. Subduction sites are optional
     crustal_processed_site_names = set(site_names)
+    assert len(time_interval) == 1, "[ERROR]: Can only process 1 time interval at a time at the moment"
     for branch_id in list(crustal_branch_weight_dict.keys()):
         with h5.File(all_crustal_branches_site_disp_dict[branch_id]["cumu_meta_file"]) as crust_h5:
-            samples = [int(key) for key in crust_h5.keys() if key != 'branch_weight' and int(key) >= n_samples]
+            samples = [int(key) for key in crust_h5[time_interval[0]].keys() if int(key) >= n_samples]
             samples.sort()
             for sample in samples[::-1]:
-                crustal_processed_site_names = crustal_processed_site_names & {site.decode() for site in crust_h5[str(sample)][:]}
+                crustal_processed_site_names = crustal_processed_site_names & {site.decode() for site in crust_h5[time_interval[0]][str(sample)][:]}
 
     n_requested = len(site_names)
     site_names = list(set(site_names) & set(crustal_processed_site_names))
@@ -1398,11 +1410,11 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
                                                                                 sz_model_version_results_directory_list[ix])
         sz_processed_sites = set(site_names)
         for branch_id in list(sz_branch_weight_dict.keys()):
-            with h5.File(all_single_sz_branches_site_disp_dict[branch_id]["cumu_meta_file"]) as crust_h5:
-                samples = [int(key) for key in crust_h5.keys() if key != 'branch_weight' and int(key) >= n_samples]
+            with h5.File(all_single_sz_branches_site_disp_dict[branch_id]["cumu_meta_file"]) as interface_h5:
+                samples = [int(key) for key in interface_h5[time_interval[0]].keys() if int(key) >= n_samples]
                 samples.sort()
                 for sample in samples[::-1]:
-                    sz_processed_sites = sz_processed_sites & {site.decode() for site in crust_h5[str(sample)][:]}
+                    sz_processed_sites = sz_processed_sites & {site.decode() for site in interface_h5[time_interval[0]][str(sample)][:]}
         fault_flag_array[:, ix + 1] = np.array([True if site in sz_processed_sites else False for site in site_names])
 
         all_sz_branches_site_disp_dict = all_sz_branches_site_disp_dict | all_single_sz_branches_site_disp_dict
@@ -1417,6 +1429,7 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
     pair_weight_list = []
     pair_id_list = []
     paired_crustal_sz_PPE_dict = {}
+
     for pair in crustal_sz_branch_pairs:
         # get the branch unique ID for the crustal and sz combos
         crustal_unique_id, sz_unique_ids = pair[0], pair[1:]
@@ -1507,11 +1520,11 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
                 fault_flag_list.append(fault_flag_array[ix, :])
 
     if len(site_names) == 0:
-        print(f"All sites have been processed. Skipping...")
+        print(f"All sites have been processed in {len(crustal_sz_branch_pairs)} branches. Skipping...")
         weighted_h5.close()
-        return
+        return weighted_h5_file
     else:
-        print(f"{len(site_names)}/{len(requested_sites)} requested sites need processing...")
+        print(f"{len(site_names)}/{len(requested_sites)} requested sites need processing from {len(crustal_sz_branch_pairs)} branches...")
 
     if not nesi:
         start = time()
@@ -1540,7 +1553,7 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
             weighted_h5.close()
             os.makedirs(f"../{out_directory}/weighted_sites", exist_ok=True)
             for ix, site in enumerate(site_names):
-                print(f'Preparing site {site} for NESI task array...', end ='\r')
+                print(f'Preparing site {ix}: {site} for NESI task array...', end ='\r')
                 site_h5_file = f"../{out_directory}/weighted_sites/{site}.h5"
                 if os.path.exists(site_h5_file):
                     os.remove(site_h5_file)
@@ -1559,8 +1572,9 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
                                     'required_intervals': [str(interval) for interval in intervals_list[ix]]}
                 with h5.File(site_h5_file, 'w') as site_h5:
                     dict_to_hdf5(site_h5, site_meta_dict)
+            print('')
 
-            # Allow for adaptive task arrays based o pairings
+            # Allow for adaptive task arrays based on pairings
             c_sz_pair_array = np.array([pair_id.split('_-_') for pair_id in pair_id_list])
             for flag_combo in np.unique(fault_flag_array, axis=0):
                 flag_ix = [ix for ix, flag in enumerate(flag_combo) if flag]
@@ -1577,21 +1591,24 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
                     print(f"No sites found for fault flag combination {flag_combo}. Skipping...")
                     continue
                 if n_pairs < 50:
-                    combo_mem = 5 if mem == 0 else mem
-                    combo_time = 30 if job_time == 0 else job_time
+                    combo_mem = 0.5 if mem == 0 else mem
+                    combo_time = 1 if job_time == 0 else job_time
                     n_cpus = 4 if cpus == 0 else cpus
                 elif n_pairs < 150:
-                    combo_mem = 10 if mem == 0 else mem
-                    combo_time = 60 if job_time == 0 else job_time
+                    combo_mem = 0.5 if mem == 0 else mem
+                    combo_time = 5 if job_time == 0 else job_time
                     n_cpus = 8 if cpus == 0 else cpus
+                    min_tasks_per_array = 100
                 elif n_pairs < 300:
-                    combo_mem = 20 if mem == 0 else mem
-                    combo_time = 120 if job_time == 0 else job_time
+                    combo_mem = 2 if mem == 0 else mem
+                    combo_time = 10 if job_time == 0 else job_time
                     n_cpus = 10 if cpus == 0 else cpus
+                    min_tasks_per_array = 100
                 elif n_pairs < 500:
                     combo_mem = 25 if mem == 0 else mem
                     combo_time = 240 if job_time == 0 else job_time
                     n_cpus = 12 if cpus == 0 else cpus
+                    min_tasks_per_array = 50
                 else:
                     combo_mem = 30 if mem == 0 else mem
                     combo_time = 400 if job_time == 0 else job_time
@@ -1617,9 +1634,10 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
                 slurm_file = prep_SLURM_weighted_sites_submission(out_directory, combo_tasks_per_job, n_jobs, site_file,
                                             hours=int(hours), mins=int(mins), mem=combo_mem, cpus=n_cpus, account=account, job_time=combo_time, time_interval=time_interval, fault_combo=f"_{'-'.join([str(ix) for ix in flag_ix])}")
                 
-                print(f"Now run sbatch {slurm_file}")
+                nesiprint(f"Now run sbatch {slurm_file}")
 
-            raise Exception(f"Run slurm files for each fault flag combination")
+            nesiprint(f"Run slurm files for each fault flag combination")
+            os._exit(0)
         
         elif nesi_step == 'combine':
             start = time()
@@ -1679,7 +1697,9 @@ def make_sz_crustal_paired_PPE_dict(crustal_branch_weight_dict, sz_branch_weight
             
             write_sites_to_geojson(weighted_h5_file, time_interval)
     
-    return
+    return weighted_h5_file
+
+
 
 def process_pair(pair_id, branch_disp_dict):
     parts = pair_id.split('_-_')
@@ -1687,6 +1707,7 @@ def process_pair(pair_id, branch_disp_dict):
     for branch in parts[1:]:
         cumulative_value += branch_disp_dict[branch]
     return pair_id, cumulative_value
+
 
 def full_process_pair(pair_id, branch_disp_dict, thresholds, n_samples):
     parts = pair_id.split('_-_')
@@ -1697,8 +1718,10 @@ def full_process_pair(pair_id, branch_disp_dict, thresholds, n_samples):
     n_exceedances_up, n_exceedances_down = sparse_thresholds(thresholds, cumulative_value.data, cumulative_value.indptr)
     return (n_exceedances_up / n_samples).reshape(-1), (n_exceedances_down / n_samples).reshape(-1)
 
+
 def sparse_pair_dict(pair_id, cumulative_pair_dict, n_samples):
     return pair_id, csr_matrix((cumulative_pair_dict[pair_id]['data'], cumulative_pair_dict[pair_id]['indices'], cumulative_pair_dict[pair_id]['indptr']), shape=(3, n_samples))
+
 
 def create_site_weighted_mean(site_h5, site, n_samples, crustal_directory, sz_directory_list, gf_name, thresholds, exceed_type_list, pair_id_list, sigma_lims, branch_weights, compression=None, intervals=['100'], fault_flag=None):    
 
@@ -1848,19 +1871,20 @@ def create_site_weighted_mean(site_h5, site, n_samples, crustal_directory, sz_di
         if benchmarking:
             nesiprint(f'Site complete: {time() - start:.2f}s\n')
 
-def build_branch_PPE_file(out_version_results_directory, single_branch, branch_key, inv_sites, time_intervals=["100"], thresh_lims=[0.2, 3], thresh_step=0.2, probs_lims=[0.01, 0.10], probs_step=0.01):
+
+def build_branch_PPE_file(out_version_results_directory, single_branch, branch_key, inv_sites, outfile_extension="", time_intervals=["100"], thresh_lims=[0.2, 3], thresh_step=0.2, probs_lims=[0.01, 0.10], probs_step=0.01):
 
     thresholds = np.round(np.arange(thresh_lims[0], thresh_lims[1] + thresh_step, thresh_step), 4)
     probabilities = np.round(np.arange(probs_lims[0], probs_lims[1] + probs_step, probs_step), 4)
 
     for branch in single_branch:
         for key in branch_key:
+            single_branch_file = f"../{out_version_results_directory}/sites{branch}/{key}{outfile_extension}_cumu_PPE.h5"
             if not key.endswith(branch):
-                print(f"skipping ../{out_version_results_directory}/sites{branch}/{key}_cumu_PPE.h5")
+                print(f"\nskipping {single_branch_file}")
                 continue
-            single_branch_file = f"../{out_version_results_directory}/sites{branch}/{key}_cumu_PPE.h5"
 
-            print(f"Preparing {single_branch_file}")
+            print(f"Preparing {single_branch_file}", end="\r")
 
             recreate_sites = True
             if os.path.exists(single_branch_file):
@@ -1883,8 +1907,9 @@ def build_branch_PPE_file(out_version_results_directory, single_branch, branch_k
                     process_sites = set(inv_sites) - set(list(branch_h5.keys()))
 
             site_dict = {}
-            for site in process_sites:
-                site_file = f"../{out_version_results_directory}/sites{branch}/{key}_sites/{site}.h5"
+            for ix, site in enumerate(process_sites, 1):
+                site_file = f"../{out_version_results_directory}/sites{branch}/{key}{outfile_extension}_sites/{site}.h5"
+                print(f"Preparing {single_branch_file} ({ix / len(process_sites) * 100:.02f}%)", end="\r")
                 if not os.path.exists(site_file):
                     continue
                 with h5.File(site_file, 'r') as site_h5:
@@ -1901,8 +1926,9 @@ def build_branch_PPE_file(out_version_results_directory, single_branch, branch_k
             with h5.File(single_branch_file, 'a') as branch_h5:
                 dict_to_hdf5(branch_h5, site_dict)
 
-    return
+        print('')
 
+    return
 
 
 def get_exceedance_bar_chart_data(site_PPE_dictionary, probability, exceed_type, site_list, weighted=False, err_index=None, interval='100'):
@@ -2377,6 +2403,7 @@ def plot_weighted_mean_haz_curves(weighted_mean_PPE_dictionary, exceed_type_list
                 printProgressBar(plot_n * ix + plot_n + 1, plot_total, prefix = '\tCompleted Plots:', suffix = 'Complete', length = 50)
     weighted_mean_PPE_dictionary.close()
 
+
 def plot_single_branch_haz_curves(PPE_dictionary, exceed_type_list, model_version_title, out_directory, file_type_list, slip_taper, plot_order, sigma=2, interval='100'):
     """
     Plots the weighted mean hazard curve for each site, for each exceedance type (up, down)
@@ -2524,6 +2551,7 @@ def plot_single_branch_haz_curves(PPE_dictionary, exceed_type_list, model_versio
             plt.close()
             printProgressBar(plot_n + 1, n_plots, prefix = '\tCompleted Plots:', suffix = 'Complete', length = 50)
     PPE_dictionary.close()
+
 
 def plot_weighted_mean_haz_curves_colorful(weighted_mean_PPE_dictionary, PPE_dictionary, exceed_type_list,
                                            model_version_title, out_directory, file_type_list, slip_taper, file_name,
@@ -3037,9 +3065,9 @@ def save_disp_prob_xarrays(extension1, slip_taper, model_version_results_directo
         print(f"Saving data arrays for weighted mean displacements {model_id}...")
     elif single_branch != '':
         branch_suffix = '_'.join(single_branch.split('_')[6:])
-        h5_file = f"../{model_version_results_directory}/{extension1}/sites_{branch_suffix}/{single_branch}{taper_extension}_cumu_PPE.h5"
-        sites_dir = f"../{model_version_results_directory}/{extension1}/sites_{branch_suffix}/{single_branch}{taper_extension}_sites"
-        outfile_directory = f"../{model_version_results_directory}/{extension1}/sites_{branch_suffix}/probability_grids"
+        h5_file = f"../{model_version_results_directory}/sites_{branch_suffix}/{single_branch}{taper_extension}{extension1}_cumu_PPE.h5"
+        sites_dir = f"../{model_version_results_directory}/sites_{branch_suffix}/{single_branch}{taper_extension}{extension1}_sites"
+        outfile_directory = f"../{model_version_results_directory}/sites_{branch_suffix}/probability_grids{extension1}"
         model_id = branch_suffix + f"_S{str(rate_scaling).replace('.','')}"
         print(f"Saving data arrays for sites_{model_id}...")
     else:
@@ -3110,11 +3138,11 @@ def save_disp_prob_xarrays(extension1, slip_taper, model_version_results_directo
     if output_grids:
         print("\tIdentifying processed points...")
         if weighted:
-            site_xy = np.array([PPEh5[site]['site_coords'][:] for site in sites])
+            site_xy = np.array([PPEh5[site]['site_coords'][:] for site in sites if site in PPEh5])
         else:
             with h5.File(f"{sites_dir[:-6]}_meta.h5", "r") as branch_meta_h5:
                 site_coord_dict = dict([[site.decode(), [int(float(lon)), int(float(lat))]] for site, lon, lat in branch_meta_h5['site_coords'][:]])
-            site_xy = np.array([site_coord_dict[site] for site in sites])
+            site_xy = np.array([site_coord_dict[site] for site in sites if site in site_coord_dict])
 
         site_x, site_y = site_xy[:, 0], site_xy[:, 1]
 
